@@ -51,10 +51,34 @@ KANA = re.compile('[\u3040-\u30ff]')
 # \u6b21\u306e\u884c\u306b\u6298\u308a\u8fd4\u3055\u308c\u3066\u3057\u307e\u3046\u3002\u30bf\u30d6\u306e\u5de6\u53f3\u306e\u4f59\u767d\u3092\u8a70\u3081\u3001\u6298\u308a\u8fd4\u3057\u3092\u7981\u6b62\u3059\u308b CSS \u3092\u672b\u5c3e\u306b\u8db3\u3059\u3002
 # \uff08\u3042\u306a\u305f\u306e\u30b2\u30fc\u30e0\u306e CSS \u306e\u5148\u982d\u30a4\u30f3\u30c7\u30f3\u30c8\u3092\u524a\u3063\u3066\u5143\u3088\u308a\u5c0f\u3055\u304f\u3057\u3066\u304b\u3089\u8db3\u3059\u306e\u3067\u3001\u5143\u306e\u67a0\u306b\u305d\u306e\u307e\u307e\u5165\u308b\uff09
 CSS_FILE = 'uiresources\\css\\uicomponents.css'
-CSS_MARK = b'/* ja-fix */'
+CSS_MARK = b'/* ja-fix v2 */'
 CSS_RULE = (b'html[lang="cn"] ks-page-main #panelMenu ks-btnbasic,'
             b'html[lang="cn"] ks-page-academy #panelMenu ks-btnbasic'
             b'{padding-left:.5rem;padding-right:.5rem;overflow-wrap:normal;word-break:keep-all;white-space:nowrap}')
+# \u82f1\u8a9e\u5c02\u7528\u30d5\u30a9\u30f3\u30c8 rajdhani / rajdhani-mono \u3092\u76f4\u63a5\u6307\u5b9a\u3057\u3066\u3044\u308b\u7b87\u6240\u306f\u3001\u65e5\u672c\u8a9e\u304c\u8c46\u8150(\u25a1)\u306b\u306a\u308b\u3002
+# cn \u306e\u3068\u304d\u3060\u3051\u3001\u305d\u308c\u3089\u306e\u30bb\u30ec\u30af\u30bf\u306e\u30d5\u30a9\u30f3\u30c8\u3092\u65e5\u672c\u8a9e\u304c\u51fa\u308b noto \u306b\u7f6e\u304d\u63db\u3048\u308b\uff08\u6570\u5b57\u5c02\u7528\u306e numerals \u306f\u6b8b\u3059\uff09\u3002
+_FONT_DECL = re.compile(rb'''font-family:\s*["']?(rajdhani|rajdhani-mono)["']?\s*(!important)?\s*;''')
+
+
+def _font_overrides(s):
+    sels = []
+    s = re.sub(rb'/\*.*?\*/', b'', s, flags=re.S)
+    for m in re.finditer(rb'([^{}]+)\{([^{}]*)\}', s):
+        sel, body = m.group(1).strip(), m.group(2)
+        if not _FONT_DECL.search(body) or sel.startswith(b'@') or b'@' in sel:
+            continue
+        for one in sel.split(b','):
+            one = one.strip()
+            if one and b'lang=' not in one:
+                sels.append(b'html[lang="cn"] ' + one)
+    seen, out = set(), []
+    for x in sels:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    if not out:
+        return b''
+    return b','.join(out) + b"{font-family:'noto' !important}"
 
 
 def css_fix(data):
@@ -63,7 +87,7 @@ def css_fix(data):
         return None
     nl = b'\r\n' if b'\r\n' in data else b'\n'
     s = re.sub(rb'(?m)^[ \t]+', b'', data)  # \u884c\u982d\u306e\u30a4\u30f3\u30c7\u30f3\u30c8\u3060\u3051\u524a\u308b\uff08\u610f\u5473\u306f\u5909\u308f\u3089\u306a\u3044\uff09
-    s = s.rstrip() + nl + CSS_MARK + nl + CSS_RULE + nl
+    s = s.rstrip() + nl + CSS_MARK + nl + CSS_RULE + nl + _font_overrides(s) + nl
     return s if len(s) <= len(data) else False
 
 # 書き込み先(cn の枠)と、足りない時に借りてよい他言語の同種ファイル
@@ -73,6 +97,9 @@ TARGETS = [
     ('cn.cars.loc', ['fr.cars.loc', 'es.cars.loc', 'de.cars.loc', 'it.cars.loc']),
     ('cn.cars.release.loc', ['fr.cars.loc', 'es.cars.loc', 'de.cars.loc', 'it.cars.loc']),
     ('cn_extra strings.loc', []),
+    ('cn.poi.loc', ['fr.poi.loc', 'es.poi.loc', 'de.poi.loc', 'it.poi.loc']),
+    ('freeroam\\welcome.cn.loc', ['freeroam\\welcome.fr.loc', 'freeroam\\welcome.es.loc',
+                                  'freeroam\\welcome.de.loc', 'freeroam\\welcome.it.loc']),
 ]
 
 
@@ -227,6 +254,20 @@ def build_all(pack, tr):
     else:
         built['cn.cars.release.loc'] = cars
     built['cn_extra strings.loc'] = b'# ja\r\n'
+    # 地点の説明（フリーローム）
+    if pack.has(LOC + 'en.poi.loc'):
+        poi, m4, n4 = render(en('en.poi.loc'), tr.get('poi', {}), True)
+        built['cn.poi.loc'] = poi
+        stats['地点の説明'] = (m4, n4)
+    # フリーロームのようこそ画面（markdown の全文。英語が一致した時だけ日本語、違えば英語のまま）
+    wn = 'freeroam\\welcome.en.loc'
+    if pack.has(LOC + wn):
+        raw = en(wn)
+        txt = raw.decode('utf-8').replace('\r\n', '\n')
+        ja = tr.get('welcome', {}).get(h12(txt))
+        nl = '\r\n' if b'\r\n' in raw else '\n'
+        built['freeroam\\welcome.cn.loc'] = (ja.replace('\n', nl).encode('utf-8') if ja else raw)
+        stats['ようこそ画面'] = (0 if ja else 1, 1)
     return built, stats
 
 
